@@ -496,3 +496,71 @@ int ensure_file(const char *path, uint64_t size_bytes, size_t bsz) {
 	close(fd);
 	return 0;
 }
+
+int parse_positive_int(const char *value, const char *flag, int *result) {
+    char *end;
+    errno = 0;
+
+    long parsed = strtol(value, &end, 10);
+
+    if (errno != 0 || end == value || *end != '\0' ||
+        parsed <= 0 || parsed > INT_MAX) {
+        fprintf(stderr, "Invalid value for %s: %s\n", flag, value);
+        return -1;
+    }
+
+    *result = (int)parsed;
+    return 0;
+}
+
+/* Check whether mode is one of the supported workload modes. */
+bool valid_mode(const char *mode) {
+    return strcmp(mode, "seqwrite") == 0 ||
+           strcmp(mode, "randwrite") == 0 ||
+           strcmp(mode, "seqread") == 0 ||
+           strcmp(mode, "randread") == 0;
+}
+
+/* Check whether the supplied path exists and is a directory. */
+bool valid_directory(const char *path) {
+    struct stat st;
+
+    if (path == NULL || path[0] == '\0') {
+        return false;
+    }
+
+    if (stat(path, &st) != 0) {
+        return false;
+    }
+
+    return S_ISDIR(st.st_mode);
+}
+
+/* Check whether the specified device exists under /sys/block. */
+bool valid_device(const char *dev) {
+    if (dev == NULL || dev[0] == '\0') {
+        return false;
+    }
+
+    /* Prevent path traversal and paths instead of device names. */
+    if (strchr(dev, '/') != NULL ||
+        strcmp(dev, ".") == 0 ||
+        strcmp(dev, "..") == 0) {
+        return false;
+    }
+
+    char device_path[PATH_MAX];
+
+    int written = snprintf(
+        device_path,
+        sizeof(device_path),
+        "/sys/block/%s",
+        dev
+    );
+
+    if (written < 0 || (size_t)written >= sizeof(device_path)) {
+        return false;
+    }
+
+    return access(device_path, F_OK) == 0;
+}

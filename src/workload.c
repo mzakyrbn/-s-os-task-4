@@ -7,10 +7,12 @@
 #include <stdint.h>
 #include <time.h>
 #include <sys/stat.h>
-/*#include <unistd.h>*/
+#include <unistd.h>
+#include <inttypes.h>
+#include <errno.h>
+#include <sys/types.h>
 #include "iolib.h"
 #include "banner.h"
-#include <inttypes.h>
 
 int main(int argc, char* argv[]) {
 	char *dir = NULL;
@@ -21,28 +23,167 @@ int main(int argc, char* argv[]) {
 	int bs = 0;
 	bool isFsync = false;
 
-	for (int i = 0; i < argc; i++) {
+	bool dir_seen = false;
+	bool size_seen = false;
+	bool bs_seen = false;
+	bool mode_seen = false;
+	bool dev_seen = false;
+	bool fsync_seen = false;
+
+	for (int i = 1; i < argc; i++) {
+
 		if (strcmp(argv[i], "--dir") == 0) {
+			if (dir_seen) {
+				fprintf(stderr, "Error: --dir was specified more than once.\n");
+				return 1;
+			}
+
+			if (i + 1 >= argc) {
+				fprintf(stderr, "Error: --dir requires a directory path.\n");
+				return 1;
+			}
+
 			dir = argv[++i];
+			dir_seen = true;
 		}
+
 		else if (strcmp(argv[i], "--size") == 0) {
-			size = atoi(argv[++i]);
+			if (size_seen) {
+				fprintf(stderr, "Error: --size was specified more than once.\n");
+				return 1;
+			}
+
+			if (i + 1 >= argc) {
+				fprintf(stderr, "Error: --size requires a value.\n");
+				return 1;
+			}
+
+			if (parse_positive_int(argv[++i], "--size", &size) != 0) {
+				return 1;
+			}
+
+			size_seen = true;
 		}
+
 		else if (strcmp(argv[i], "--bs") == 0) {
-			bs = atoi(argv[++i]);
+			if (bs_seen) {
+				fprintf(stderr, "Error: --bs was specified more than once.\n");
+				return 1;
+			}
+
+			if (i + 1 >= argc) {
+				fprintf(stderr, "Error: --bs requires a value.\n");
+				return 1;
+			}
+
+			if (parse_positive_int(argv[++i], "--bs", &bs) != 0) {
+				return 1;
+			}
+
+			bs_seen = true;
 		}
+
 		else if (strcmp(argv[i], "--mode") == 0) {
+			if (mode_seen) {
+				fprintf(stderr, "Error: --mode was specified more than once.\n");
+				return 1;
+			}
+
+			if (i + 1 >= argc) {
+				fprintf(stderr, "Error: --mode requires a value.\n");
+				return 1;
+			}
+
 			mode = argv[++i];
+			mode_seen = true;
 		}
-		else if (strcmp(argv[i], "--fsync") == 0) {
-			isFsync = true;
-		}
+
 		else if (strcmp(argv[i], "--dev") == 0) {
+			if (dev_seen) {
+				fprintf(stderr, "Error: --dev was specified more than once.\n");
+				return 1;
+			}
+
+			if (i + 1 >= argc) {
+				fprintf(stderr, "Error: --dev requires a device name.\n");
+				return 1;
+			}
+
 			dev = argv[++i];
+			dev_seen = true;
 		}
+
+		else if (strcmp(argv[i], "--fsync") == 0) {
+			if (fsync_seen) {
+				fprintf(stderr, "Error: --fsync was specified more than once.\n");
+				return 1;
+			}
+
+			isFsync = true;
+			fsync_seen = true;
+		}
+
 		else {
-			continue;
+			fprintf(stderr, "Error: Unknown argument '%s'.\n", argv[i]);
+			return 1;
 		}
+	}
+
+if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
+    fprintf(stderr, "Usage: %s --dir DIR --size MB --bs KB --mode MODE --dev DEVICE [--fsync]\n", argv[0]);
+    return 1;
+}
+
+	if (!valid_mode(mode)) {
+		fprintf(stderr, "Error: Invalid mode '%s'.\n" "Allowed modes: seqwrite, randwrite, seqread, randread.\n", mode);
+		return 1;
+	}
+
+	if (!valid_directory(dir)) {
+		fprintf(stderr, "Error: '%s' is not a valid directory.\n", dir);
+		return 1;
+	}
+
+	if (access(dir, W_OK) != 0) {
+		perror("Directory is not writable");
+		return 1;
+	}
+
+	if (!valid_device(dev)) {
+		fprintf(stderr, "Error: Device '%s' does not exist under /sys/block.\n", dev);
+		return 1;
+	}
+
+	if (isFsync && strcmp(mode, "seqwrite") != 0 && strcmp(mode, "randwrite") != 0) {
+		fprintf(stderr, "Error: --fsync can only be used with seqwrite or randwrite.\n");
+		return 1;
+	}
+
+	uint64_t total_size_bytes = (uint64_t)size * 1024 * 1024;
+	uint64_t block_size_bytes = (uint64_t)bs * 1024;
+
+	if (block_size_bytes > total_size_bytes) {
+		fprintf(stderr,
+			"Error: Block size cannot be larger than workload size.\n");
+		return 1;
+	}
+
+	if (total_size_bytes % block_size_bytes != 0) {
+		fprintf(stderr,
+			"Error: Workload size must be divisible by block size.\n");
+		return 1;
+	}
+
+	uint64_t operation_count = total_size_bytes / block_size_bytes;
+
+	if (operation_count == 0 || operation_count > SIZE_MAX) {
+		fprintf(stderr, "Error: Invalid number of I/O operations.\n");
+		return 1;
+	}
+
+	if (operation_count > SIZE_MAX / sizeof(uint64_t)) {
+		fprintf(stderr, "Error: Latency array size is too large.\n");
+		return 1;
 	}
 
 	char filepath[PATH_MAX];
@@ -248,12 +389,13 @@ int main(int argc, char* argv[]) {
 		dev_after.ios, action, dev_after.merges, action, dev_after.sectors  
 	);
 	printf(
-		"difference %-16s: %s ios %+" PRId64 " | %s merges %+" PRId64 " | %s sectors %+" PRId64,
+		"difference %-16s: %s ios %+" PRId64 " | %s merges %+" PRId64 " | %s sectors %+" PRId64 "\n",
 		difference_label, action, ios_delta, action, merges_delta, action, sectors_delta
 	);
 	printf(
-		"%-16s: %" PRIu64 " s\n%-16s: %f MB/s\n%-16s: avg %f | min %" PRIu64 " | max %" PRIu64 " | p50 %" PRIu64 " | p95 %" PRIu64 " | p99 %" PRIu64 "\n%-16s: %s",
+		"\n%-16s: %" PRIu64 " s\n%-16s: %f MB/s\n%-16s: avg %f | min %" PRIu64 " | max %" PRIu64 " | p50 %" PRIu64 " | p95 %" PRIu64 " | p99 %" PRIu64 "\n%-16s: %s\n",
 		"waktu eksekusi", elapsed_s, "Throughput", throughput, "Latensi (ns)", lat_stats.average_ns,
 		lat_stats.min_ns, lat_stats.max_ns, lat_stats.p50_ns, lat_stats.p95_ns, lat_stats.p99_ns, "Log", filename
 	);
 }
+

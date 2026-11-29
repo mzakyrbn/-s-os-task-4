@@ -56,4 +56,11 @@ int io_write_environment_snapshot(const char *group, char *path, size_t path_siz
 /* ensuring file in the path is not empty */
 int ensure_file(const char *path, uint64_t size_bytes, size_t bsz);
 
+int parse_positive_int(const char *value, const char *flag, int *result);
+
+bool valid_mode(const char *mode);
+
+bool valid_directory(const char *path);
+
+bool valid_device(const char *dev);
 #endif /* IOLIB_H */
