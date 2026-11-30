@@ -198,7 +198,6 @@ if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
 		printf("Environment snapshot saved: %s\n", logsPath);
 	}
 
-	/* Filled by every mode, used by the shared reporting code afterwards. */
 	size_t bsz = (size_t)bs * 1024;
 	size_t n_ops = ((size_t)size * 1024) / (size_t)bs;
 	uint64_t *lat = calloc(n_ops, sizeof(uint64_t));
@@ -214,13 +213,11 @@ if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
 	io_latency_stats lat_stats;
 	char filename[128];
 
-	/* Only the write modes truncate the file; read modes open it themselves. */
 	int fd = -1;
 	if (strcmp(mode, "seqwrite") == 0 || strcmp(mode, "randwrite") == 0) {
 		fd = open(filepath, O_CREAT | O_WRONLY | O_TRUNC, 0644);
 	}
 
-	/* check mode */
 	if (strcmp(mode, "seqwrite") == 0) {
 		io_read_memory_metrics(&dirty_before, &writeback_before);
 		io_read_device_stats(dev, &dev_before, mode);
@@ -281,6 +278,8 @@ if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
 		close(fd);
 	}
 
+
+	// SEQREAD
 	else if (strcmp(mode, "seqread") == 0) {
 		if (ensure_file(filepath, (uint64_t)size * 1024 * 1024, bsz) != 0) {
 			return 1;
@@ -292,6 +291,9 @@ if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
 			perror("seqread: open/malloc");
 			return 1;
 		}
+
+		io_read_memory_metrics(&dirty_before, &writeback_before);
+		io_read_device_stats(dev, &dev_before, mode);
 
 		size_t done = 0;
 		uint64_t start = now_ns();
@@ -314,11 +316,16 @@ if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
 		elapsed_ns = now_ns() - start;
 		n_ops = done;
 
+		io_read_memory_metrics(&dirty_after, &writeback_after);
+		io_read_device_stats(dev, &dev_after, mode);
+
 		log_latencies("seqread", lat, n_ops, bsz, filename, sizeof(filename));
 		free(buf);
 		close(fd);
 	}
 
+
+	// RANDREAD
 	else if (strcmp(mode, "randread") == 0) {
 		if (ensure_file(filepath, (uint64_t)size * 1024 * 1024, bsz) != 0) {
 			return 1;
@@ -332,6 +339,9 @@ if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
 		}
 
 		srand((unsigned)time(NULL));
+
+		io_read_memory_metrics(&dirty_before, &writeback_before);
+		io_read_device_stats(dev, &dev_before, mode);
 
 		size_t done = 0;
 		uint64_t start = now_ns();
@@ -355,6 +365,9 @@ if (!dir_seen || !size_seen || !bs_seen || !mode_seen || !dev_seen) {
 		}
 		elapsed_ns = now_ns() - start;
 		n_ops = done;
+
+		io_read_memory_metrics(&dirty_after, &writeback_after);
+		io_read_device_stats(dev, &dev_after, mode);
 
 		log_latencies("randread", lat, n_ops, bsz, filename, sizeof(filename));
 		free(buf);
